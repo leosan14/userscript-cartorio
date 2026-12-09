@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         NoCartório – Cadastro unificado
 // @namespace    nocartorio-cadastro-unificado
-// @version      0.4.2
-// @description  Edita, cria e vincula, numa tela só, os documentos de todas as partes de um ato no NoCartório (telas v2). Também recebe dados prontos de outros scripts (ex.: ficha gerada por IA) para revisar e gravar tudo de uma vez.
+// @version      0.6.0
+// @description  Edita, cria, vincula e acrescenta, numa tela só, os documentos de todas as partes de um ato no NoCartório (telas v2). Também recebe dados prontos de outros scripts (ex.: ficha gerada por IA, com a minuta) para revisar e gravar tudo de uma vez.
 // @author       Leonardo Santos Oliveira
 // @match        https://app.nocartorio.com/*
 // @run-at       document-idle
@@ -42,6 +42,16 @@
  *   de imóvel do ato: entram primeiro, porque a NoCartório inclui sozinha os proprietários; o resultado
  *   mostra quem foi incluído automaticamente e os avisos da NoCartório.
  *   (prefillApi 2: perfis com kind: 'imovel')
+ * - Catálogo de documentos (NoCartório, dez/2026): a parte passou a trazer só o documento principal (CPF/CNPJ);
+ *   os demais tipos são escolhidos à mão em "Adicionar documento". O script faz isso sozinho: se o documento
+ *   da ficha não está na lista da parte mas está no catálogo dela, ele é criado (ou o existente é vinculado)
+ *   e acrescentado à parte, como a tela nativa faz. Os documentos já acrescentados também aparecem no painel.
+ *   No painel, "+ Acrescentar documento" (em cada pessoa) faz o mesmo para qualquer tipo do catálogo.
+ *   (prefillApi 3)
+ * - Minuta: os dados prontos podem trazer a minuta do ato ({ minuta: { texto | html, origem, salvar } }).
+ *   O painel mostra o texto e o que já está no campo Minuta do ato; marcando "Salvar esta minuta…", ela é
+ *   gravada por último, com a mesma chamada da tela da minuta. Vem marcada se o campo está vazio ou só tem
+ *   o modelo; se já houver texto, só substitui se a pessoa marcar. (prefillApi 4)
  *
  * LIMITES DESTA VERSÃO
  * - Não envia anexos (tipos que exigem arquivo devem ser criados pela tela nativa).
@@ -56,7 +66,7 @@
 (function () {
   'use strict';
 
-  const VERSION = '0.4.2';
+  const VERSION = '0.6.0';
 
   /* =====================================================================================
    * 1. FUNÇÕES PURAS (formatos de valores) — espelham a lógica da tela nativa
@@ -823,6 +833,14 @@
         return `/api/process/${P.process_id}/process-type-role/${P.process_type_role_id}/attach-profile`;
       case 'api.process.part.document.attach':
         return `/api/process/${P.process_id}/part/${P.part_id}/document-type/${P.document_type_id}/attach`;
+      case 'v2.admin.manager.process.draft':
+        return `/admin/manager/v2/process/${P.process}/draft`;
+      case 'v2.api.manager.process.draft.show':
+        return `/api/v2/process/${P.process}/notary-book/${P.notaryBook}/draft`;
+      case 'v2.api.manager.process.draft.save':
+        return `/api/v2/process/${P.process}/notary-book/${P.notaryBook}/draft/save`;
+      case 'api.process.part.document-catalog':
+        return `/api/process/${P.process}/part/${P.part}/document-catalog${qs(['process', 'part'])}`;
       case 'api.profiles.search-by-process-type-role-autocomplete':
         return `/api/profiles/search-by-process-type-role-autocomplete${qs([])}`;
       default:
@@ -963,6 +981,278 @@
   };
 
   const listUrl = (processId, partId) => `/api/process/${processId}/part/${partId}/documents`;
+
+  /* ----- catálogo de documentos da parte (NoCartório, dez/2026) -----
+   * A lista da parte ("items") passou a trazer só o documento principal; os outros tipos são acrescentados
+   * pela pessoa em "Adicionar documento" (catálogo) e voltam em "addedItems" depois de vinculados. A tela
+   * nativa acrescenta um tipo vinculando um documento a ele (a mesma chamada "attach" de sempre). */
+
+  /** Documentos da parte: os do ato (items) + os acrescentados do catálogo (addedItems), sem repetir tipo. */
+  function partItemsOf(api) {
+    const out = [];
+    const seen = new Set();
+    for (const it of [...((api && api.items) || []), ...((api && api.addedItems) || [])]) {
+      if (!it || !it.documentType || seen.has(it.documentType.id)) continue;
+      seen.add(it.documentType.id);
+      out.push(it);
+    }
+    return out;
+  }
+
+  const catalogCache = new Map();
+  /** Tipos que podem ser acrescentados à parte (mesma lista do "Adicionar documento" da tela nativa). */
+  function partCatalog(processId, partId) {
+    const key = `${processId}/${partId}`;
+    if (!catalogCache.has(key)) {
+      const p = Net.json(routeUrl('api.process.part.document-catalog', { process: processId, part: partId })).then((j) =>
+        (Array.isArray(j) ? j : (j && j.items) || []).filter((x) => x && x.id != null)
+      );
+      catalogCache.set(key, p);
+      p.catch(() => catalogCache.delete(key));
+    }
+    return catalogCache.get(key);
+  }
+
+  /** O tipo está no catálogo da parte? (procura também pelo nome, caso a lista venha cortada). */
+  async function catalogType(processId, partId, typeId, typeName) {
+    const id = Number(typeId);
+    let t = null;
+    try {
+      t = (await partCatalog(processId, partId)).find((x) => Number(x.id) === id) || null;
+    } catch (e) {
+      return null;
+    }
+    if (!t && typeName && !/^Tipo \d+$/.test(typeName)) {
+      try {
+        const j = await Net.json(routeUrl('api.process.part.document-catalog', { process: processId, part: partId }), { q: typeName });
+        t = (Array.isArray(j) ? j : (j && j.items) || []).find((x) => x && Number(x.id) === id) || null;
+      } catch (e) {
+        /* fica sem */
+      }
+    }
+    return t;
+  }
+
+  /** Tipo do catálogo → item no formato da lista da parte (ainda sem documento vinculado). */
+  function catalogItem(t) {
+    return {
+      documentType: { id: Number(t.id), name: String(t.name || ''), isSigef: !!t.isSigef, isCcnib: !!t.isCcnib },
+      rendering: { isMainDocumentType: false, isDocumentTypeConfigured: false, canBeAddedManually: true, canBeEdited: true },
+      currentDocument: null,
+      fromCatalog: true,
+    };
+  }
+
+  /** Item da parte para o tipo: o que já está na lista ou, se o tipo está no catálogo, um item novo. */
+  async function findPartItem(processId, partId, typeId, typeName, api) {
+    const a = api || (await Net.json(listUrl(processId, partId)));
+    const it = partItemsOf(a).find((x) => x.documentType.id === Number(typeId));
+    if (it) return it;
+    const t = await catalogType(processId, partId, typeId, typeName);
+    return t ? catalogItem(t) : null;
+  }
+
+  /** Ids dos documentos do perfil de um tipo (lidos agora, sem cache). */
+  async function profileDocIdsOfType(profileId, typeId) {
+    profileDocsCache.delete(profileId);
+    const docs = await profileDocs(profileId);
+    return new Set(docs.filter((x) => x.typeId === Number(typeId)).map((x) => x.id));
+  }
+
+  /**
+   * Depois de criar um documento: se a NoCartório não o vinculou sozinha à parte (tipo do catálogo),
+   * acha o documento novo no perfil e vincula, como faz a tela nativa ao escolher o tipo em "Adicionar documento".
+   */
+  async function ensureAttachedAfterCreate(d, before) {
+    const api = await Net.json(listUrl(d.ctx.processId, d.ctx.partId));
+    const it = partItemsOf(api).find((x) => x.documentType.id === d.typeId);
+    if (it && it.currentDocument && it.currentDocument.id !== d.prevCurrentId) return { attached: false };
+    if (!before) throw new UErr('O documento foi criado no cadastro da pessoa, mas não aparece na parte. Vincule pela tela da parte.');
+    const now = await profileDocIdsOfType(d.ctx.profileId, d.typeId);
+    const fresh = [...now].filter((id) => !before.has(id));
+    if (fresh.length !== 1) {
+      throw new UErr(
+        fresh.length
+          ? 'O documento foi criado, mas apareceu mais de um documento novo deste tipo no cadastro da pessoa; vincule o certo pela tela da parte.'
+          : 'O documento foi criado, mas não o encontrei no cadastro da pessoa para vincular à parte. Confira pela tela da parte.'
+      );
+    }
+    const r = await Net.apiPost(routeUrl('api.process.part.document.attach', { process_id: d.ctx.processId, part_id: d.ctx.partId, document_type_id: d.typeId }), { document_id: fresh[0] });
+    if (!r.ok) throw new UErr(`O documento foi criado no cadastro da pessoa, mas a NoCartório não deixou acrescentá-lo à parte: ${r.message}`);
+    return { attached: true, docId: fresh[0] };
+  }
+
+  /* ----- minuta do ato (tela "Minuta" do ato na NoCartório) -----
+   * A tela nativa lê a minuta em api/v2/process/{ato}/notary-book/{livro}/draft (HTML; o cabeçalho x-draft-id
+   * identifica a versão) e grava em …/draft/save com { body: <HTML em base64> } e o cabeçalho X-Draft-Base. */
+
+  const draftPageUrl = (processId) => routeUrl('v2.admin.manager.process.draft', { process: processId });
+
+  const escHtml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+  /** Texto da minuta (parágrafos separados por linha em branco; **negrito**) → HTML do editor da NoCartório. */
+  function textToDraftHtml(text) {
+    const t = String(text == null ? '' : text).replace(/\r\n?/g, '\n').trim();
+    if (!t) return '';
+    const paras = /\n\s*\n/.test(t) ? t.split(/\n\s*\n+/) : t.split('\n');
+    return paras
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p) => {
+        const inner = escHtml(p)
+          .replace(/\*\*([^*\n][\s\S]*?)\*\*/g, '<strong>$1</strong>')
+          .replace(/\n/g, '<br>');
+        return `<p style="text-align: justify;">${inner}</p>`;
+      })
+      .join('');
+  }
+
+  /** HTML vindo de fora: tira scripts, estilos, frames e atributos de evento. */
+  function cleanDraftHtml(html) {
+    const doc = new DOMParser().parseFromString(`<body>${String(html || '')}</body>`, 'text/html');
+    doc.body.querySelectorAll('script,style,iframe,object,embed,link,meta,form,input,button').forEach((n) => n.remove());
+    for (const el of doc.body.querySelectorAll('*')) {
+      for (const a of [...el.attributes]) if (/^on/i.test(a.name) || /^\s*javascript:/i.test(a.value)) el.removeAttribute(a.name);
+    }
+    return doc.body.innerHTML.trim();
+  }
+
+  /** Texto puro de um HTML de minuta (para mostrar e comparar). */
+  function draftPlain(html) {
+    if (!html) return '';
+    const doc = new DOMParser().parseFromString(`<body>${String(html).replace(/<\/(p|div|h\d|li)>/gi, '</$1>\n').replace(/<br\s*\/?>/gi, '\n')}</body>`, 'text/html');
+    return (doc.body.textContent || '').replace(/[ \t ]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  const normPlain = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const hasDraftVariables = (body, plain) => /data-variable/.test(body || '') || /%[\p{L}\p{N}._-]+%/u.test(plain || '');
+
+  function toBase64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
+  /** Livros (campos de minuta) do ato: { id, name, editable, registered }. */
+  async function loadDraftBooks(processId) {
+    const url = draftPageUrl(processId);
+    let page;
+    try {
+      page = await Net.page(url, { 'X-Inertia-Partial-Component': 'Process/pages/draft/Index', 'X-Inertia-Partial-Data': 'content' });
+    } catch (e) {
+      page = null;
+    }
+    if (!page || !page.props || !Array.isArray(page.props.content)) page = await Net.page(url);
+    const items = page && page.props && Array.isArray(page.props.content) ? page.props.content : [];
+    return items
+      .filter((x) => x && x.notaryBook && x.notaryBook.id != null)
+      .map((x) => ({ id: x.notaryBook.id, name: String(x.notaryBook.name || ''), editable: !!(x.draft && Number(x.draft.isEditable)), registered: !!x.isRegistered }));
+  }
+
+  /** Minuta atual do ato num livro: { body (HTML), baseId }. */
+  async function readDraft(processId, notaryBookId) {
+    const res = await timedFetch(routeUrl('v2.api.manager.process.draft.show', { process: processId, notaryBook: notaryBookId }), {
+      headers: { Accept: 'text/plain, text/html, */*', 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    if (res.status === 401 || res.status === 419) throw new UErr('Sessão expirada. Recarregue a página e entre de novo.');
+    if (res.status === 403) throw new UErr('Sem permissão para abrir a minuta deste ato.');
+    if (!res.ok) throw new UErr(`A NoCartório respondeu com erro (${res.status}) ao abrir a minuta.`);
+    return { body: await res.text(), baseId: res.headers.get('x-draft-id') || null };
+  }
+
+  /** Grava a minuta (mesmo pacote da tela nativa). Retorna { ok } | { ok: false, message, conflict }. */
+  async function writeDraft(processId, notaryBookId, html, baseId) {
+    const headers = { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-XSRF-TOKEN': xsrfToken() };
+    if (baseId) headers['X-Draft-Base'] = baseId;
+    const res = await timedFetch(
+      routeUrl('v2.api.manager.process.draft.save', { process: processId, notaryBook: notaryBookId }),
+      { method: 'POST', headers, body: JSON.stringify({ body: toBase64(html) }) },
+      90000
+    );
+    let j = null;
+    try {
+      j = await res.json();
+    } catch (e) {
+      /* sem corpo */
+    }
+    if (res.status === 401 || res.status === 419) throw new UErr('Sessão expirada (419): a minuta não foi gravada. Recarregue a página e entre de novo.');
+    if (res.status === 409) return { ok: false, conflict: true, message: (j && j.message) || 'A minuta foi alterada por outra pessoa enquanto o painel estava aberto.' };
+    if (res.status === 413) return { ok: false, message: 'A minuta é grande demais para a NoCartório.' };
+    if (res.status >= 500) throw new UErr(`Erro no servidor da NoCartório (${res.status}) ao gravar a minuta.`);
+    if (!res.ok) return { ok: false, message: (j && (j.message || Object.values(flattenErrors(j.errors || {}))[0])) || `A NoCartório recusou (${res.status}).` };
+    return { ok: true, data: j };
+  }
+
+  /** Minuta da ficha: lê o campo do ato e decide se vem marcada para gravar. */
+  async function prepareDraft(act) {
+    const m = (S.ext && S.ext.minuta) || null;
+    if (!m) return;
+    const html = m.html ? cleanDraftHtml(m.html) : textToDraftHtml(m.texto != null ? m.texto : m.text);
+    const D = { html, plain: draftPlain(html), source: String(m.origem || m.fonte || ''), wantSave: m.salvar !== false, prefBook: m.livro, books: [], nb: null, current: null, selected: false, same: false, isTemplate: false, error: null, status: null };
+    S.draft = D;
+    if (!D.plain) {
+      D.error = 'A minuta da ficha está vazia.';
+      return;
+    }
+    setLoadMsg('Abrindo a minuta do ato…');
+    try {
+      D.books = await loadDraftBooks(act.processId);
+    } catch (e) {
+      D.error = `Não consegui abrir a minuta deste ato: ${e.message}`;
+      return;
+    }
+    const usable = D.books.filter((b) => b.editable && !b.registered);
+    const pref = D.prefBook != null ? D.books.find((b) => String(b.id) === String(D.prefBook) || normText(b.name) === normText(D.prefBook)) : null;
+    D.nb = pref || usable[0] || D.books[0] || null;
+    if (!D.nb) {
+      D.error = 'Este ato não tem campo de minuta na NoCartório.';
+      return;
+    }
+    await loadDraftCurrent(D);
+  }
+
+  async function loadDraftCurrent(D) {
+    D.current = null;
+    D.error = null;
+    D.same = false;
+    D.selected = false;
+    if (D.nb.registered) {
+      D.error = 'O ato já foi lavrado/registrado: a minuta não pode mais ser alterada por aqui.';
+      return;
+    }
+    if (!D.nb.editable) {
+      D.error = 'A NoCartório não permite editar a minuta deste ato agora.';
+      return;
+    }
+    try {
+      const r = await readDraft(S.act.processId, D.nb.id);
+      D.current = { body: r.body, baseId: r.baseId, plain: draftPlain(r.body) };
+    } catch (e) {
+      D.error = e.message;
+      return;
+    }
+    D.same = normPlain(D.current.plain) === normPlain(D.plain);
+    D.isTemplate = !!D.current.plain && hasDraftVariables(D.current.body, D.current.plain);
+    // marcada quando o campo está vazio ou só tem o modelo; texto de verdade: a pessoa decide
+    D.selected = !D.same && D.wantSave && (!D.current.plain || D.isTemplate);
+  }
+
+  /** Grava a minuta, conferindo antes se ninguém a mudou e, depois, o que ficou gravado. */
+  async function saveDraftOp(D) {
+    const now = await readDraft(S.act.processId, D.nb.id);
+    if (normPlain(draftPlain(now.body)) !== normPlain(D.current.plain)) {
+      return { conflict: 'A minuta do ato foi alterada desde que o painel foi aberto. Nada foi gravado: use “Recarregar” e confira.' };
+    }
+    const r = await writeDraft(S.act.processId, D.nb.id, D.html, now.baseId || D.current.baseId);
+    if (!r.ok) return r.conflict ? { conflict: `${r.message} Nada foi gravado: use “Recarregar” e confira.` } : { error: r.message };
+    const after = await readDraft(S.act.processId, D.nb.id);
+    const plainAfter = draftPlain(after.body);
+    D.current = { body: after.body, baseId: after.baseId, plain: plainAfter };
+    if (normPlain(plainAfter) === normPlain(D.plain)) return { ok: 'Minuta gravada e conferida.' };
+    const head = normPlain(D.plain).slice(0, 80);
+    if (plainAfter && normPlain(plainAfter).includes(head)) return { ok: 'Minuta gravada. A NoCartório ajustou a formatação; confira na tela da minuta.' };
+    return { error: 'A NoCartório aceitou o envio, mas o texto lido de volta não é o da ficha. Confira na tela da minuta.' };
+  }
   const partPageUrl = (processId, partId) => `/admin/manager/v2/process/${processId}/part/${partId}`;
   const actUrl = (processId) => `/admin/manager/v2/process/${processId}/edit`;
   const editUrlOf = (ctx, docId) =>
@@ -1143,6 +1433,7 @@
     extRoles: null,
     extWarnings: [],
     partProfile: new Map(),
+    draft: null, // minuta vinda da ficha (ver prepareDraft)
   };
   try {
     S.simulate = localStorage.getItem('ncu:simulate') === '1';
@@ -1395,6 +1686,8 @@
     S.extWarnings = [];
     S.partProfile = new Map();
     profileDocsCache.clear();
+    catalogCache.clear();
+    S.draft = null;
     S.loadMsg = 'Carregando as partes do ato…';
     renderAll();
     try {
@@ -1419,7 +1712,7 @@
         try {
           const [info, api] = await Promise.all([loadPartInfo(act, part), Net.json(listUrl(act.processId, part.partId))]);
           rec.info = info;
-          rec.items = (api && api.items) || [];
+          rec.items = partItemsOf(api);
           rec.divergences = (api && api.dataDivergences && api.dataDivergences.items) || [];
         } catch (e) {
           rec.error = e.message;
@@ -1443,6 +1736,7 @@
         setLoadMsg(`Carregando documentos (${n}/${toLoad.length})…`);
       });
       if (S.ext && S.act === act) await applyExt(act);
+      if (S.ext && S.ext.minuta && S.act === act) await prepareDraft(act);
     } catch (e) {
       S.fatal = e.message;
     }
@@ -1714,6 +2008,8 @@
     });
     if (g.virtual && !g.plannedRoles.length) g.extNotes.push('Esta parte não está no ato e nenhum papel será incluído: os dados dela não serão gravados.');
     if (g.isNew) await prepareNewProfile(g, pe);
+    // catálogo de cada parte já no ato (lido uma vez; os cartões seguem a ordem da ficha)
+    if (g.profileId && !g.virtual) await Promise.all(g.parts.map((p) => partCatalog(S.act.processId, p.partId).catch(() => null)));
     const seen = new Set();
     const jobs = [];
     for (const xd of pe.docs || []) {
@@ -1774,13 +2070,39 @@
     if (!g.virtual) {
       const d = g.docs.find((x) => x.typeId === xd.typeId && x.mode !== 'newprofile');
       if (d) return applyExtToRealDoc(g, d, xd);
+      const added = await docFromCatalog(g, xd);
+      if (added) return applyExtToRealDoc(g, added, xd);
       if (g.plannedRoles.length) return addPendingDoc(g, xd);
       g.extNotes.push(
-        `${xd.typeName || `Tipo ${xd.typeId}`}: a NoCartório não pede este documento para ${g.parts.map((p) => p.role).join(' / ') || 'esta parte'} neste ato — não será gravado.`
+        `${xd.typeName || `Tipo ${xd.typeId}`}: este tipo não está na lista nem no catálogo de documentos de ${g.parts.map((p) => p.role).join(' / ') || 'esta parte'} neste ato — não será gravado.`
       );
       return null;
     }
     return addPendingDoc(g, xd);
+  }
+
+  /** Tipo fora da lista da parte, mas no catálogo: cartão "criar" (ou "vincular") que acrescenta o tipo à parte. */
+  async function docFromCatalog(g, xd) {
+    if (!S.act || !g.profileId || !g.parts.length) return null;
+    let host = null;
+    const others = [];
+    for (const part of g.parts) {
+      const t = await catalogType(S.act.processId, part.partId, xd.typeId, xd.typeName);
+      if (!t) continue;
+      if (!host) host = { part, t };
+      else others.push(part);
+    }
+    if (!host) return null;
+    const ctx = { processId: S.act.processId, profileId: g.profileId, partId: host.part.partId, pageUrl: host.part.pageUrl };
+    const d = makeDoc(catalogItem(host.t), ctx, host.part.role);
+    d.group = g;
+    d.fromCatalog = true;
+    for (const p of others) {
+      if (!d.roles.includes(p.role)) d.roles.push(p.role);
+      d.extraParts.push({ partId: p.partId, role: p.role, pageUrl: p.pageUrl });
+    }
+    g.docs.push(d);
+    return d;
   }
 
   async function applyExtToRealDoc(g, d, xd) {
@@ -2066,6 +2388,11 @@ textarea.in{resize:vertical;min-height:60px}
 .op.link,.op.linkextra{background:#dbeafe;color:#1e40af}
 .op.newprofile{background:#fde68a;color:#78350f}
 .op.attach{background:#ede9fe;color:#5b21b6}
+.op.draft{background:#dcfce7;color:#166534}
+.addrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:0 0 14px}
+.addrow .in{width:auto;max-width:100%;min-width:260px}
+.mn-prev{white-space:pre-wrap;max-height:220px;overflow:auto;border:1px solid #e7e5e4;border-radius:8px;padding:8px 10px;font:12.5px/1.55 Georgia,"Times New Roman",serif;background:#fafaf9;margin:6px 0}
+.mn-opt{display:flex;align-items:flex-start;gap:8px;margin:8px 0 0;font-weight:600;cursor:pointer}
 .rv ul{margin:0;padding-left:18px}
 .rv li{margin:2px 0}
 .old{color:#a8a29e;text-decoration:line-through}
@@ -2491,11 +2818,70 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
           )
         );
       }
+      const mn = draftCard();
+      if (mn) kids.push(mn);
       if (!S.groups.length) kids.push(h('div', { class: 'empty-state', style: 'margin-top:14px' }, 'Nenhuma parte encontrada neste ato.'));
       for (const g of S.groups) kids.push(groupSection(g));
     }
     main.replaceChildren(...kids);
     main.scrollTop = st;
+  }
+
+  /** Cartão "Minuta do ato": texto da ficha, situação do campo na NoCartório e a opção de gravar. */
+  function draftCard() {
+    const D = S.draft;
+    if (!D) return null;
+    const n = (x) => x.toLocaleString('pt-BR');
+    const kids = [];
+    const hd = h(
+      'div',
+      { class: 'card-hd' },
+      h('b', null, 'Minuta do ato'),
+      h('span', { class: 'badge src' }, 'ficha'),
+      h('span', { class: 'muted' }, `${n(D.plain.length)} caracteres${D.source ? ` · ${D.source}` : ''}`),
+      D.nb ? h('a', { class: 'lnk', href: draftPageUrl(S.act.processId), target: '_blank', rel: 'noopener', style: 'margin-left:auto', title: 'Abrir a tela da minuta deste ato' }, 'Tela da minuta ↗') : null
+    );
+    if (D.books.length > 1) {
+      const sel = h(
+        'select',
+        { class: 'in', style: 'width:auto', disabled: S.saving, title: 'Livro em que a minuta será gravada' },
+        D.books.map((b) => h('option', { value: String(b.id), selected: D.nb && b.id === D.nb.id }, `${b.name}${b.registered ? ' (já lavrado/registrado)' : !b.editable ? ' (não editável)' : ''}`))
+      );
+      sel.addEventListener('change', async () => {
+        D.nb = D.books.find((b) => String(b.id) === sel.value) || D.nb;
+        D.status = null;
+        await loadDraftCurrent(D);
+        renderAll();
+      });
+      kids.push(h('div', { class: 'addrow' }, h('span', { class: 'muted' }, 'Livro:'), sel));
+    } else if (D.nb) kids.push(h('div', { class: 'muted' }, `Livro: ${D.nb.name}`));
+    if (D.status) kids.push(h('div', { class: `alert ${D.status.type === 'ok' ? 'ok' : D.status.type === 'error' ? 'err' : D.status.type === 'sim' ? 'info' : 'warn'}` }, D.status.msg));
+    if (D.error) kids.push(h('div', { class: 'alert warn' }, D.error));
+    kids.push(h('div', { class: 'mn-prev' }, D.plain));
+    if (D.current && !D.error) {
+      if (D.same) kids.push(h('div', { class: 'alert ok' }, 'A minuta do ato já tem este texto.'));
+      else {
+        if (!D.current.plain) kids.push(h('div', { class: 'muted' }, 'O campo de minuta do ato está vazio.'));
+        else if (D.isTemplate) kids.push(h('div', { class: 'muted' }, 'O campo de minuta do ato tem só o modelo (com variáveis): será substituído pelo texto da ficha.'));
+        else {
+          kids.push(
+            h(
+              'div',
+              { class: 'alert warn' },
+              `O campo de minuta do ato já tem um texto (${n(D.current.plain.length)} caracteres). Se marcar a opção abaixo, ele será substituído pela minuta da ficha.`,
+              h('details', null, h('summary', null, 'Ver o texto atual'), h('div', { class: 'mn-prev' }, D.current.plain))
+            )
+          );
+        }
+        const cb = h('input', { type: 'checkbox', checked: D.selected, disabled: S.saving });
+        cb.addEventListener('change', () => {
+          D.selected = cb.checked;
+          refreshMeta();
+        });
+        kids.push(h('label', { class: 'mn-opt' }, cb, 'Salvar esta minuta no campo Minuta do ato'));
+      }
+    }
+    return h('section', { class: 'card', id: 'ncu-minuta', style: 'margin-top:14px' }, hd, kids);
   }
 
   function divergenceTitle(g) {
@@ -2584,7 +2970,83 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
       );
     }
     for (const d of shown) body.append(docCard(d));
+    const add = addDocRow(g);
+    if (add) body.append(add);
     return sec;
+  }
+
+  /** "+ Acrescentar documento": escolhe um tipo do catálogo da parte (como o "Adicionar documento" da tela nativa). */
+  function addDocRow(g) {
+    if (g.virtual || g.isNew || !g.profileId || !g.parts.length || !S.act) return null;
+    const btn = h('button', { class: 'btn sm', type: 'button', disabled: S.saving }, '+ Acrescentar documento');
+    const row = h('div', { class: 'addrow' }, btn, h('span', { class: 'muted' }, 'Tipos que a NoCartório permite acrescentar a esta parte.'));
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      btn.textContent = 'Carregando os tipos…';
+      let types;
+      try {
+        types = await groupCatalog(g);
+      } catch (e) {
+        row.replaceChildren(h('div', { class: 'alert err' }, `Não consegui ler os tipos de documento da parte: ${e.message}`));
+        return;
+      }
+      const have = new Set(g.docs.map((d) => d.typeId));
+      const opts = types.filter((t) => !have.has(Number(t.id)));
+      if (!opts.length) {
+        row.replaceChildren(h('span', { class: 'muted' }, 'Não há outros tipos para acrescentar a esta parte.'));
+        return;
+      }
+      const byCat = new Map();
+      for (const t of opts) {
+        const c = (t.category && t.category.name) || 'Outros';
+        if (!byCat.has(c)) byCat.set(c, []);
+        byCat.get(c).push(t);
+      }
+      const byName = (a, b) => String(a.name).localeCompare(String(b.name), 'pt');
+      const sel = h(
+        'select',
+        { class: 'in', title: 'Tipo de documento a acrescentar' },
+        h('option', { value: '' }, 'Escolha o tipo de documento…'),
+        [...byCat]
+          .sort((a, b) => a[0].localeCompare(b[0], 'pt'))
+          .map(([c, ts]) => h('optgroup', { label: c }, ts.sort(byName).map((t) => h('option', { value: String(t.id) }, t.name))))
+      );
+      const cancel = h('button', { class: 'btn sm ghost', type: 'button' }, 'Cancelar');
+      cancel.addEventListener('click', () => renderAll());
+      sel.addEventListener('change', async () => {
+        const t = opts.find((x) => String(x.id) === sel.value);
+        if (!t) return;
+        sel.disabled = true;
+        cancel.disabled = true;
+        await addCatalogDoc(g, t);
+      });
+      row.replaceChildren(sel, cancel);
+      sel.focus();
+    });
+    return row;
+  }
+
+  /** Catálogo da pessoa: tipos que podem ser acrescentados em qualquer uma das partes dela no ato. */
+  async function groupCatalog(g) {
+    const all = new Map();
+    for (const p of g.parts) for (const t of await partCatalog(S.act.processId, p.partId)) if (!all.has(Number(t.id))) all.set(Number(t.id), t);
+    return [...all.values()];
+  }
+
+  async function addCatalogDoc(g, t) {
+    let d = null;
+    try {
+      d = await docFromCatalog(g, { typeId: Number(t.id), typeName: String(t.name || '') });
+    } catch (e) {
+      toast(`Não consegui acrescentar “${t.name}”: ${e.message}`);
+    }
+    if (!d) {
+      renderAll();
+      return;
+    }
+    if (d.extraParts.length) d.alsoLink = true;
+    S.docs = S.groups.flatMap((x) => x.docs);
+    await setActive(d, true);
   }
 
   function setGroupCollapsed(g, v) {
@@ -3217,10 +3679,12 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
       } else if (d.mode === 'create' && d.active) ops.push({ op: 'create', d, blocked: d.fileRequired ? FILE_MSG : null });
       else if (d.mode === 'link' && d.active) ops.push({ op: 'link', d });
     }
+    const D = S.draft;
+    if (D && D.selected && !D.error && D.current && !D.same && D.nb) ops.push({ op: 'draft', D });
     return ops;
   }
 
-  const OP_LABEL = { update: 'Atualizar', create: 'Criar', link: 'Vincular', linkextra: 'Vincular', newprofile: 'Cadastrar pessoa', attach: 'Incluir no ato' };
+  const OP_LABEL = { update: 'Atualizar', create: 'Criar', link: 'Vincular', linkextra: 'Vincular', newprofile: 'Cadastrar pessoa', attach: 'Incluir no ato', draft: 'Salvar minuta' };
 
   function fieldLines(d, asCreate) {
     const lines = [];
@@ -3247,7 +3711,20 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
     const extra = h('div');
     const kids = [];
     let title;
-    if (p.op === 'attach') {
+    if (p.op === 'draft') {
+      const D = p.D;
+      title = `Minuta do ato (${D.nb.name})`;
+      kids.push(
+        h(
+          'div',
+          { class: 'muted' },
+          `Grava a minuta da ficha (${D.plain.length.toLocaleString('pt-BR')} caracteres) no campo Minuta do ato${
+            D.current.plain ? (D.isTemplate ? ', no lugar do modelo' : ', substituindo o texto que está lá') : ''
+          }. Antes, confere se ninguém alterou a minuta desde que o painel foi aberto.`
+        )
+      );
+      if (D.current.plain && !D.isTemplate) kids.push(h('div', { class: 'alert warn' }, 'O texto atual da minuta será substituído.'));
+    } else if (p.op === 'attach') {
       title = `${p.g.name} como ${p.role.label}`;
       if (p.blocked) kids.push(h('div', { class: 'alert warn' }, p.blocked));
       kids.push(
@@ -3326,7 +3803,10 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
     const okCount = ops.filter((p) => !p.blocked).length;
     const sim = S.simulate;
     const partItems = items.filter((i) => i.p.op === 'newprofile' || i.p.op === 'attach');
-    const docItems = items.filter((i) => !partItems.includes(i));
+    const draftItems = items.filter((i) => i.p.op === 'draft');
+    const docItems = items.filter((i) => !partItems.includes(i) && !draftItems.includes(i));
+    let stageNo = 0;
+    const stage = (t) => h('div', { class: 'stage' }, `${++stageNo}. ${t}`);
     const body = h(
       'div',
       { class: 'rv' },
@@ -3339,8 +3819,9 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
               ? 'Grava primeiro as pessoas e os papéis; depois os documentos, um a um. Antes de cada documento, o script confere se ele não foi alterado por outra pessoa desde que foi carregado.'
               : 'Cada documento é gravado separadamente. Antes de gravar, o script confere se o documento não foi alterado por outra pessoa desde que foi carregado.'
           ),
-      partItems.length ? [h('div', { class: 'stage' }, '1. Pessoas e papéis no ato'), reviewBlocks(partItems)] : null,
-      docItems.length ? [partItems.length ? h('div', { class: 'stage' }, '2. Documentos') : null, reviewBlocks(docItems)] : null
+      partItems.length ? [stage('Pessoas e papéis no ato'), reviewBlocks(partItems)] : null,
+      docItems.length ? [partItems.length || draftItems.length ? stage('Documentos') : null, reviewBlocks(docItems)] : null,
+      draftItems.length ? [partItems.length || docItems.length ? stage('Minuta') : null, draftItems.map((i) => i.el)] : null
     );
     const go = h('button', { class: 'btn primary', type: 'button', disabled: !okCount }, sim ? `Simular ${okCount} ${okCount === 1 ? 'item' : 'itens'}` : `Gravar ${okCount} ${okCount === 1 ? 'item' : 'itens'}`);
     const cancel = h('button', { class: 'btn', type: 'button' }, 'Cancelar');
@@ -3393,21 +3874,31 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
     const fp = (fresh && fresh.props) || {};
     if (!fp.document_type || fp.document_type.id !== d.typeId) throw new UErr('Não consegui abrir a criação deste documento. Nada foi gravado.');
     // 2) Alguém já cadastrou este documento enquanto o painel estava aberto?
-    const api = await Net.json(listUrl(d.ctx.processId, d.ctx.partId));
-    const it = (api.items || []).find((x) => x.documentType && x.documentType.id === d.typeId);
-    if (!it) throw new UErr('A parte não pede mais este tipo de documento. Nada foi gravado.');
+    const it = await findPartItem(d.ctx.processId, d.ctx.partId, d.typeId, d.typeName);
+    if (!it) throw new UErr('Este tipo de documento não está mais na lista nem no catálogo da parte. Nada foi gravado.');
     if (it.currentDocument && !(d.allowReplace && it.currentDocument.id === d.prevCurrentId)) return { conflict: ['já existe um documento deste tipo vinculado à parte'] };
+    // documentos deste tipo que o perfil já tem (para achar o novo, se for preciso vinculá-lo à parte)
+    let before = null;
+    try {
+      before = await profileDocIdsOfType(d.ctx.profileId, d.typeId);
+    } catch (e) {
+      /* sem a lista: a conferência avisa se não ficar vinculado */
+    }
     // 3) Envia o mesmo pacote da tela nativa.
     const body = buildCreatePayload(d);
     const res = await Net.send('POST', routeUrl('v2.admin.manager.document.store', { profile: d.ctx.profileId, document_type: d.typeId }), body);
+    // 4) Tipo acrescentado pelo catálogo: vincula o documento novo à parte (se a NoCartório não o fez).
+    if (!Object.keys(res.errors).length) {
+      const a = await ensureAttachedAfterCreate(d, before);
+      return { res, body, addedToPart: a.attached };
+    }
     return { res, body };
   }
 
   /** Vincula à parte um documento que o perfil já tem; depois grava as alterações nos campos, se houver. */
   async function saveLink(d) {
-    const api = await Net.json(listUrl(d.ctx.processId, d.ctx.partId));
-    const it = (api.items || []).find((x) => x.documentType && x.documentType.id === d.typeId);
-    if (!it) throw new UErr('A parte não pede mais este tipo de documento. Nada foi gravado.');
+    const it = await findPartItem(d.ctx.processId, d.ctx.partId, d.typeId, d.typeName);
+    if (!it) throw new UErr('Este tipo de documento não está mais na lista nem no catálogo da parte. Nada foi gravado.');
     const cur = it.currentDocument || null;
     let linked = false;
     if (!(cur && cur.id === d.docId)) {
@@ -3502,12 +3993,16 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
     const others = [];
     for (const part of g.parts) {
       const items = await getItems(part.partId);
-      const it = items.find((x) => x.documentType && x.documentType.id === d.typeId);
+      let it = items.find((x) => x.documentType && x.documentType.id === d.typeId);
+      if (!it) {
+        const t = await catalogType(S.act.processId, part.partId, d.typeId, d.typeName);
+        if (t) it = catalogItem(t);
+      }
       if (!it) continue;
       if (!target) target = { part, it };
       else others.push({ part, it });
     }
-    if (!target) return { skip: `A NoCartório não pede “${d.typeName}” para ${g.parts.map((p) => p.role).join(' / ')} neste ato: documento não gravado.` };
+    if (!target) return { skip: `“${d.typeName}” não está na lista nem no catálogo de documentos de ${g.parts.map((p) => p.role).join(' / ')} neste ato: documento não gravado.` };
     const { part, it } = target;
     d.ctx = { processId: S.act.processId, profileId: g.profileId, partId: part.partId, pageUrl: part.pageUrl };
     d.item = it;
@@ -3555,7 +4050,8 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
     renderHeader();
     refreshMeta();
     const partItems = items.filter((i) => i.p.op === 'newprofile' || i.p.op === 'attach');
-    const docItems = items.filter((i) => !partItems.includes(i));
+    const draftItems = items.filter((i) => i.p.op === 'draft');
+    const docItems = items.filter((i) => !partItems.includes(i) && !draftItems.includes(i));
     const failed = new Set();
     let partsChanged = false;
 
@@ -3676,7 +4172,7 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
     const lists = new Map();
     const getItems = (partId) => {
       if (!lists.has(partId)) {
-        const pr = Net.json(listUrl(S.act.processId, partId)).then((j) => (j && j.items) || []);
+        const pr = Net.json(listUrl(S.act.processId, partId)).then((j) => partItemsOf(j));
         lists.set(partId, pr);
         pr.catch(() => lists.delete(partId));
       }
@@ -3769,6 +4265,40 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
     for (const g of S.groups) {
       if (g.virtual && g.parts.length && g.profileId) g.virtual = false;
     }
+
+    // Etapa 4 — minuta do ato
+    for (const { p, st, extra } of draftItems) {
+      const D = p.D;
+      setMark(st, 'run', '…');
+      try {
+        if (sim) {
+          const body = { livro: D.nb.name, caracteres: D.plain.length, html: D.html };
+          console.info('[Cadastro unificado] simulação — minuta do ato', body);
+          extra.replaceChildren(h('details', null, h('summary', null, 'HTML que seria enviado'), h('pre', null, D.html)));
+          D.status = { type: 'sim', msg: 'Simulação: a minuta não foi gravada.' };
+          setMark(st, 'ok', '✓');
+          continue;
+        }
+        const r = await saveDraftOp(D);
+        if (r.ok) {
+          D.status = { type: 'ok', msg: r.ok };
+          D.same = normPlain(D.current.plain) === normPlain(D.plain);
+          D.selected = false;
+          S.needsReload = true;
+          setMark(st, 'ok', '✓');
+          extra.replaceChildren(h('div', { class: 'alert ok' }, r.ok, ' ', h('a', { class: 'lnk', href: draftPageUrl(S.act.processId), target: '_blank', rel: 'noopener' }, 'Abrir a minuta ↗')));
+        } else {
+          const msg = r.conflict || r.error;
+          D.status = { type: r.conflict ? 'conflict' : 'error', msg };
+          setMark(st, r.conflict ? 'warn' : 'err', r.conflict ? '!' : '✗');
+          extra.replaceChildren(h('div', { class: `alert ${r.conflict ? 'warn' : 'err'}` }, msg));
+        }
+      } catch (e) {
+        D.status = { type: 'error', msg: e.message };
+        setMark(st, 'err', '✗');
+        extra.replaceChildren(h('div', { class: 'alert err' }, e.message));
+      }
+    }
     S.saving = false;
     renderAll();
   }
@@ -3784,9 +4314,13 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
     const skipped = [];
     for (const xp of d.extraParts) {
       const list = await getList(xp.partId);
-      const it = list.get(d.typeId);
+      let it = list.get(d.typeId);
       if (!it) {
-        skipped.push(`${xp.role} (não pede este tipo)`);
+        const t = await catalogType(S.act.processId, xp.partId, d.typeId, d.typeName);
+        if (t) it = catalogItem(t); // tipo do catálogo: o vínculo acrescenta o tipo à parte
+      }
+      if (!it) {
+        skipped.push(`${xp.role} (tipo fora da lista e do catálogo da parte)`);
         continue;
       }
       if (it.currentDocument && it.currentDocument.id === d.docId) {
@@ -3811,7 +4345,7 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
       if (!lists.has(pid)) {
         try {
           const api = await Net.json(listUrl(S.act.processId, pid));
-          lists.set(pid, new Map((api.items || []).map((it) => [it.documentType.id, it])));
+          lists.set(pid, new Map(partItemsOf(api).map((it) => [it.documentType.id, it])));
         } catch (e) {
           lists.set(pid, new Map());
         }
@@ -3944,6 +4478,7 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
     S.open = false;
     S.act = null;
     S.ext = null;
+    S.draft = null;
     UI.overlay.hidden = true;
     UI.overlay.querySelectorAll('.layer').forEach((l) => l.remove());
     document.documentElement.style.overflow = UI.prevOverflow || '';
@@ -4022,7 +4557,7 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
   window.NCU = {
     version: VERSION,
     /** Versão do formato aceito por openPrefilled. */
-    prefillApi: 2,
+    prefillApi: 4,
     open: (processId) => openPanel(processId ? { processId } : undefined),
     openPrefilled,
     close: closePanel,
@@ -4031,6 +4566,7 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
     payloads: () =>
       collectOps().map((p) => {
         const d = p.d;
+        if (p.op === 'draft') return { operacao: 'salvar minuta', livro: p.D.nb.name, caracteres: p.D.plain.length, html: p.D.html };
         if (p.op === 'attach') return { parte: p.g.name, operacao: 'incluir no papel', papel: p.role.label };
         if (p.op === 'newprofile') return { parte: p.g.name, operacao: 'cadastrar pessoa', papel: p.role.label, dados: buildProfileStorePayload(d) };
         return {
@@ -4046,7 +4582,7 @@ details summary{cursor:pointer;color:#57534e;font-size:12px;margin:6px 0 0}
     _internals: { Net, routeUrl, saveUpdate, saveCreate, saveLink, verifySaved, loadAct, editUrl, createUrl, collectOps, fetchActRoles, profileDocs, resolveSelect },
   };
   try {
-    window.dispatchEvent(new CustomEvent('ncu:ready', { detail: { version: VERSION, prefillApi: 2 } }));
+    window.dispatchEvent(new CustomEvent('ncu:ready', { detail: { version: VERSION, prefillApi: 4 } }));
   } catch (e) {
     /* sem eventos */
   }

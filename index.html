@@ -152,7 +152,7 @@
         <article class="card" id="cadastro-unificado">
           <div class="card-top"><span class="tag">Atos</span><span class="ver" data-version="nocartorio-cadastro-unificado.user.js"></span></div>
           <h3>Cadastro unificado</h3>
-          <p>Edita, cria e vincula numa tela só os documentos de todas as partes de um ato, com uma única revisão antes de gravar.</p>
+          <p>Edita, cria, vincula e acrescenta numa tela só os documentos de todas as partes de um ato, com uma única revisão antes de gravar.</p>
           <p class="where"><b>Onde aparece</b> Nas telas de um ato, botão <span class="ui">Cadastro unificado</span> ou <kbd>Alt</kbd>+<kbd>U</kbd>.</p>
           <div class="actions">
             <a class="btn primary" href="scripts/nocartorio-cadastro-unificado.user.js">Instalar</a>
@@ -163,7 +163,7 @@
         <article class="card" id="ficha">
           <div class="card-top"><span class="tag">Atos</span><span class="ver" data-version="nocartorio-ficha-unificada.user.js"></span></div>
           <h3>Ficha no cadastro unificado</h3>
-          <p>Recebe a ficha que a IA gera a partir da minuta e abre tudo já preenchido no Cadastro unificado: pessoas, matrículas, papéis e documentos.</p>
+          <p>Recebe a ficha que a IA gera a partir da minuta e abre tudo já preenchido no Cadastro unificado: pessoas, matrículas, papéis, documentos e a minuta do ato.</p>
           <p class="where"><b>Onde aparece</b> Na tela do serviço ou do ato, botão <span class="ui">Importar ficha</span> ou <kbd>Alt</kbd>+<kbd>I</kbd>.</p>
           <p class="needs">Precisa do Cadastro unificado instalado e da skill na IA. O passo a passo está em <b>Como usar</b>.</p>
           <div class="actions">
@@ -452,6 +452,7 @@
           <li>Documentos já cadastrados abrem para edição.</li>
           <li>Os que faltam têm o botão <span class="ui">Criar</span>.</li>
           <li>Se a pessoa já tem um documento daquele tipo, o cartão oferece <span class="ui">Vincular</span> em vez de criar outro.</li>
+          <li>Precisa de um tipo que não aparece na lista da parte? Use <span class="ui">+ Acrescentar documento</span> na pessoa: o catálogo dela traz os demais tipos.</li>
           <li><b>Campos em comum</b> junta o que se repete em vários documentos da mesma pessoa (endereço, nome, lote, quadra) e deixa aplicar um valor a todos. Nada é copiado sozinho.</li>
         </ul>
       </li>
@@ -464,6 +465,7 @@
     <ul class="g-list">
       <li>Quer ver o que seria enviado sem gravar? Marque <span class="ui">Simular (não grava)</span> no topo do painel.</li>
       <li>Se alguém alterou o documento depois que você abriu o painel, o script não grava por cima: ele avisa do conflito.</li>
+      <li>Se a ficha trouxer a minuta, o painel mostra o texto e a opção <span class="ui">Salvar esta minuta</span>; ela é gravada por último, depois da revisão.</li>
       <li>Não envia anexos. Para isso use o <b>Anexos em mosaico</b>.</li>
       <li>Não altera campos-chave de documentos já cadastrados (na NoCartório isso é feito em “editar chaves”).</li>
     </ul>

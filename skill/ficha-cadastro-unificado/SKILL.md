@@ -1,11 +1,11 @@
 ---
 name: "ficha-cadastro-unificado"
-description: "Gera a ficha JSON do protocolo (partes, papéis e documentos) para importar no NoCartório pelo script \"Ficha no cadastro unificado\", a partir da minuta, do título e dos PDFs. Use ao pedir \"gera a ficha\" ou ao terminar uma minuta."
+description: "Gera a ficha JSON do protocolo (partes, papéis, documentos e a minuta) para importar no NoCartório pelo script \"Ficha no cadastro unificado\", a partir da minuta, do título e dos PDFs. Use ao pedir \"gera a ficha\" ou ao terminar uma minuta."
 ---
 
 # Ficha do protocolo para o Cadastro unificado (NoCartório)
 
-A ficha é um JSON que o escrevente cola no NoCartório (botão **Importar ficha**, na tela do serviço ou do ato). O script "NoCartório – Ficha no cadastro unificado" (0.3.0+) procura cada pessoa pelo CPF/CNPJ e cada imóvel pela matrícula, mostra uma conferência de papéis e abre tudo no **Cadastro unificado** (0.4.0+), já preenchido, para revisar e gravar de uma vez: matrículas, pessoas novas, inclusão nos papéis do ato e documentos. Nada é gravado sem a revisão do escrevente.
+A ficha é um JSON que o escrevente cola no NoCartório (botão **Importar ficha**, na tela do serviço ou do ato). O script "NoCartório – Ficha no cadastro unificado" (0.4.0+) procura cada pessoa pelo CPF/CNPJ e cada imóvel pela matrícula, mostra uma conferência de papéis e abre tudo no **Cadastro unificado** (0.6.0+), já preenchido, para revisar e gravar de uma vez: matrículas, pessoas novas, inclusão nos papéis do ato, documentos (inclusive os que a NoCartório só oferece em "Adicionar documento") e a minuta do ato. Nada é gravado sem a revisão do escrevente.
 
 O formato é o mesmo do "Preenchedor por Ficha" (`ficha_versao` 1), com um bloco a mais, `partes`, que diz quem entra em qual papel do ato. Serve para qualquer ato de Notas ou de Registro de Imóveis, não só inventário.
 
@@ -50,7 +50,8 @@ Só entra na ficha o que está ESCRITO na minuta, no título ou nos PDFs. Nunca 
       "campos": { "alias": "valor" },
       "fontes": { "alias": "fonte" }
     }
-  ]
+  ],
+  "minuta": { "texto": "**ESCRITURA PÚBLICA DE …**\n\nSAIBAM quantos …", "origem": "Minuta.docx" }
 }
 ```
 - `protocolo`: código do serviço no NoCartório (ex.: "A-ZMOS-1779450478"), se o usuário informou ou se consta dos documentos. O script avisa se a ficha for colada no serviço errado.
@@ -65,6 +66,15 @@ Só entra na ficha o que está ESCRITO na minuta, no título ou nos PDFs. Nunca 
 - `campos` do documento SEMPRE vencem o `comum`. Nunca vêm do comum: identificador_registro, data_emissao, data_validade, numero_certificado, certidao_numero, valor, valor_pago, data_pagamento, autenticacao_pagamento, livro, pagina, data_lavratura, resumo_executivo, observacoes, nome. Esses vão sempre em `campos`.
 - Um bloco por documento físico. Por parte, só um documento de cada tipo (o script usa o primeiro).
 - `"usar_comum": false` no bloco desliga a herança do comum (use nos memoriais SIGEF, tipo 411).
+
+## Minuta (`minuta`)
+- Quando a ficha é gerada junto com uma minuta (ou a partir dela), inclua o texto completo em `"minuta": { "texto": "…", "origem": "<nome do arquivo da minuta>" }`. O script mostra o texto na conferência (opção "Gravar esta minuta no campo Minuta do ato", já marcada) e o Cadastro unificado a grava no campo Minuta do ato, por último, depois da revisão.
+- `texto`: o texto final da minuta, exatamente como está, sem resumir, corrigir nem completar. Um parágrafo por bloco, com uma linha em branco entre parágrafos (`\n\n` no JSON); quebra de linha simples vira quebra dentro do parágrafo. Negrito: `**assim**`, onde a minuta tiver negrito (título, títulos de cláusula, nomes das partes). Tabelas viram parágrafos (se houver a versão em texto corrido, use-a).
+- Marcadores [[PREENCHER]] / [[CONFERIR]] ficam no texto como estão (o escrevente os vê na revisão) e são listados na saída.
+- `livro` (opcional): nome do livro quando o ato tem mais de um campo de minuta; normalmente omita.
+- Omita o bloco se o usuário disser que não quer a minuta na ficha.
+- O campo só é gravado se o ato ainda não foi lavrado/registrado. Se já tiver um texto (que não seja o modelo padrão), o escrevente confirma a substituição no Cadastro unificado.
+- Com a minuta, a ficha fica longa: entregue sempre também o arquivo .json.
 
 ## Partes e papéis (`partes`)
 - Uma entrada para cada pessoa física ou jurídica que figura no ato, com `papeis` = os papéis do ato no NoCartório, escritos como aparecem lá. O script aceita singular/plural e masculino/feminino ("Herdeiro" = "Herdeiros", "Meeira" = "Meeiro"); papel que não existe no ato aparece como aviso e o escrevente escolhe na conferência.
@@ -183,9 +193,9 @@ Outros tipos: veja o catálogo (última seção). O script lê o formulário na 
 - Confrontantes do SIGEF cortados ("…"): não use nem complete; use o texto completo da minuta ou do memorial do técnico, ou deixe de fora e avise.
 
 ## Saída
-1. Um bloco ```json com a ficha completa e válida (sem comentários), pronta para copiar. Se for longa, salve também como arquivo .json e envie.
+1. Um bloco ```json com a ficha completa (com a minuta em `minuta`, quando houver) e válida (sem comentários), pronta para copiar. Se for longa, salve também como arquivo .json e envie.
 2. Embaixo, em poucas linhas: partes e papéis; documentos incluídos (tipo e nome); dados que NÃO estavam nos documentos e por isso ficaram de fora (ex.: Sexo); divergências encontradas; conversões de unidade; associação código de abertura → parte (quando houver).
-3. Lembrete fixo: no NoCartório, na tela do serviço ou do ato, clicar em **Importar ficha**, colar, conferir pessoas, matrículas e papéis e clicar em **Abrir no cadastro unificado**; lá, revisar (campos com selo "ficha"/"calculado", sugestões "Ficha: … usar") e **Revisar e salvar**.
+3. Lembrete fixo: no NoCartório, na tela do serviço ou do ato, clicar em **Importar ficha**, colar, conferir pessoas, matrículas e papéis e clicar em **Abrir no cadastro unificado**; lá, revisar (campos com selo "ficha"/"calculado", sugestões "Ficha: … usar") e **Revisar e salvar**. Se a ficha tiver minuta, conferir no topo do Cadastro unificado o cartão "Minuta do ato" (marcar "Salvar esta minuta no campo Minuta do ato" se o campo já tiver outro texto).
 
 ## Catálogo de tipos de documento da NoCartório
 
