@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         NoCartório – Ficha no cadastro unificado
 // @namespace    nocartorio-ficha-unificada
-// @version      0.3.1
-// @description  Importa a ficha JSON (gerada por IA a partir da minuta) e abre tudo no Cadastro unificado para revisar e gravar de uma vez: pessoas novas, matrículas, papéis no ato e documentos. Requer o "NoCartório – Cadastro unificado" 0.4.0 ou mais novo.
+// @version      0.4.0
+// @description  Importa a ficha JSON (gerada por IA a partir da minuta) e abre tudo no Cadastro unificado para revisar e gravar de uma vez: pessoas novas, matrículas, papéis no ato, documentos e a minuta do ato. Requer o "NoCartório – Cadastro unificado" 0.6.0 ou mais novo.
 // @author       Leonardo Santos Oliveira
 // @match        https://app.nocartorio.com/*
 // @run-at       document-idle
@@ -48,16 +48,20 @@
  *                 { "registro_auxiliar": "6942" } ],                      (Livro 3: papel opcional)
  *     "comum": { "alias": "valor" }, "fontes_comum": { "alias": "fonte" },
  *     "documentos": [ { "tipo": 6, "nome": "Certidão de nascimento", "parte": { "nome": "…", "cpf": "…" },
- *                       "campos": { "alias": "valor" }, "fontes": { "alias": "fonte" } } ]
+ *                       "campos": { "alias": "valor" }, "fontes": { "alias": "fonte" } } ],
+ *     "minuta": { "texto": "…", "origem": "Minuta.docx" }        (opcional: texto do ato; ou "minuta": "…")
  *   }
+ * - Minuta: se a ficha trouxer "minuta", a conferência mostra o texto e a opção de levá-la ao Cadastro
+ *   unificado, que a grava no campo Minuta do ato (depois da revisão, como o resto). Parágrafos separados
+ *   por linha em branco; **negrito** vira negrito. Também aceita "html" no lugar de "texto".
  */
 
 (function () {
   'use strict';
 
-  const VERSION = '0.3.1';
+  const VERSION = '0.4.0';
   const FICHA_VERSION = 1;
-  const MIN_NCU_PREFILL_API = 2;
+  const MIN_NCU_PREFILL_API = 4;
 
   /* =====================================================================================
    * 1. FUNÇÕES PURAS (ficha → plano)
@@ -180,6 +184,18 @@
     return true;
   }
 
+  /** Minuta da ficha → { texto, html, origem, livro } | null. Aceita "minuta": "texto" ou { texto | html, origem, livro }. */
+  function minutaOf(f) {
+    const m = f && f.minuta;
+    if (m == null) return null;
+    if (typeof m === 'string') return m.trim() ? { texto: m, html: '', origem: '', livro: null } : null;
+    if (typeof m !== 'object' || Array.isArray(m)) return null;
+    const texto = typeof m.texto === 'string' ? m.texto : typeof m.text === 'string' ? m.text : '';
+    const html = typeof m.html === 'string' ? m.html : '';
+    if (!texto.trim() && !html.trim()) return null;
+    return { texto, html, origem: String(m.origem || m.fonte || ''), livro: m.livro != null ? m.livro : null };
+  }
+
   /** Confere a estrutura da ficha. Retorna { errors, warnings }. */
   function validateFicha(f) {
     const errors = [];
@@ -190,7 +206,9 @@
     if (f.documentos != null && !Array.isArray(f.documentos)) errors.push('"documentos" deve ser uma lista.');
     if (f.partes != null && !Array.isArray(f.partes)) errors.push('"partes" deve ser uma lista.');
     if (f.comum != null && (typeof f.comum !== 'object' || Array.isArray(f.comum))) errors.push('"comum" deve ser um objeto.');
-    if (!(f.documentos || []).length && !(f.partes || []).length) errors.push('A ficha não tem "documentos" nem "partes".');
+    if (f.minuta != null && typeof f.minuta !== 'string' && (typeof f.minuta !== 'object' || Array.isArray(f.minuta))) errors.push('"minuta" deve ser um texto ou um objeto { "texto": "…" }.');
+    else if (f.minuta != null && !minutaOf(f)) warnings.push('A "minuta" da ficha está vazia — ignorada.');
+    if (!(f.documentos || []).length && !(f.partes || []).length && !minutaOf(f)) errors.push('A ficha não tem "documentos", "partes" nem "minuta".');
     (f.partes || []).forEach((p, i) => {
       if (!p || typeof p !== 'object') return errors.push(`partes[${i}] não é um objeto.`);
       if (!p.nome && !p.cpf && !p.cnpj && !filled(p.matricula) && !filled(p.registro_auxiliar) && !p.codigo) errors.push(`partes[${i}]: falta nome e CPF/CNPJ (ou matrícula / registro auxiliar).`);
@@ -572,7 +590,7 @@
   const PURE = {
     normText, fmtCpf, fmtCnpj, cpfOk, validateFicha, parteKey, entitiesFromFicha, parseMatriculaRC, matDvOk,
     deriveFromMatricula, matchRole, docForPlan, wantedProfileType, labelMatches, selectionMatchesOther, NEVER_COMMON,
-    parseActInputs, chooseDefaultAct, listKey, fieldCode, catalogToMarkdown,
+    parseActInputs, chooseDefaultAct, listKey, fieldCode, catalogToMarkdown, minutaOf,
     matNumber, cnmMatches, parsePropertyLabel, propertyMatches, propertyRoles, defaultPropertyRole, REAL_ESTATE_TYPES, propRefOf, propName,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = PURE;
@@ -826,7 +844,7 @@
    * ===================================================================================== */
 
   const STORE_KEY = 'ncf:ficha:v1';
-  const S = { raw: '', ficha: null, valid: null, ents: [], entWarnings: [], ctx: null, acts: [], act: null, res: new Map(), loading: false, busyMsg: '', requerentes: null };
+  const S = { raw: '', ficha: null, valid: null, ents: [], entWarnings: [], ctx: null, acts: [], act: null, res: new Map(), loading: false, busyMsg: '', requerentes: null, withMinuta: true };
 
   function storeRaw(raw) {
     try {
@@ -1140,6 +1158,7 @@
         notes: r.notes.filter((t) => !/escolha abaixo/.test(t)),
       });
     }
+    const mn = minutaOf(f);
     return {
       version: 1,
       source: { kind: 'ficha', label: `Ficha ${f.protocolo || ''}`.trim(), version: VERSION },
@@ -1147,6 +1166,7 @@
       templates: await templatesFor(),
       profiles,
       warnings,
+      minuta: mn && S.withMinuta ? { texto: mn.texto, html: mn.html || undefined, origem: mn.origem || 'Ficha', livro: mn.livro != null ? mn.livro : undefined, salvar: true } : undefined,
     };
   }
 
@@ -1223,6 +1243,9 @@ td{padding:8px;border-bottom:1px solid #f5f5f4;vertical-align:top}
 .xb:hover{background:#fed7aa}
 .notes{margin:4px 0 0 16px;padding:0;color:#92400e;font-size:12px}
 .h3{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:#57534e;margin:14px 0 4px}
+.mn{white-space:pre-wrap;max-height:170px;overflow:auto;border:1px solid #e7e5e4;border-radius:8px;padding:8px 10px;font:12.5px/1.55 Georgia,"Times New Roman",serif;background:#fafaf9;margin:4px 0 8px}
+.chk{display:flex;gap:8px;align-items:flex-start;cursor:pointer;margin:0 0 10px}
+.chk input{margin-top:3px}
 .spin{width:14px;height:14px;border:2px solid #fed7aa;border-top-color:#ea580c;border-radius:50%;animation:sp .8s linear infinite;display:inline-block;vertical-align:middle}
 @keyframes sp{to{transform:rotate(360deg)}}
 @media (max-width:760px){.ov{padding:0}.box{border-radius:0}td,th{padding:6px 4px}}
@@ -1280,8 +1303,8 @@ td{padding:8px;border-bottom:1px solid #f5f5f4;vertical-align:top}
 
   function ncuStatus() {
     const N = window.NCU;
-    if (!N) return 'O “Cadastro unificado” não está ativo nesta aba. Instale/ative o script “NoCartório – Cadastro unificado” (0.4.0 ou mais novo) e recarregue a página.';
-    if (!(N.prefillApi >= MIN_NCU_PREFILL_API) || typeof N.openPrefilled !== 'function') return `O “Cadastro unificado” instalado (v${N.version || '?'}) é antigo. Atualize para 0.4.0 ou mais novo e recarregue a página.`;
+    if (!N) return 'O “Cadastro unificado” não está ativo nesta aba. Instale/ative o script “NoCartório – Cadastro unificado” (0.6.0 ou mais novo) e recarregue a página.';
+    if (!(N.prefillApi >= MIN_NCU_PREFILL_API) || typeof N.openPrefilled !== 'function') return `O “Cadastro unificado” instalado (v${N.version || '?'}) é antigo. Atualize para 0.6.0 ou mais novo (documentos pelo catálogo e minuta do ato) e recarregue a página.`;
     return null;
   }
 
@@ -1397,6 +1420,7 @@ td{padding:8px;border-bottom:1px solid #f5f5f4;vertical-align:top}
     S.ents = ents.list;
     S.entWarnings = ents.warnings;
     S.requerentes = null;
+    S.withMinuta = true;
     await loadContext();
   }
 
@@ -1502,6 +1526,27 @@ td{padding:8px;border-bottom:1px solid #f5f5f4;vertical-align:top}
     return tr;
   }
 
+  /** Conferência: a minuta da ficha e a opção de gravá-la no campo Minuta do ato. */
+  function minutaBlock() {
+    const mn = minutaOf(S.ficha);
+    if (!mn) return null;
+    const txt = mn.texto.trim() || String(new DOMParser().parseFromString(`<body>${mn.html}</body>`, 'text/html').body.textContent || '').trim();
+    const cb = h('input', { type: 'checkbox', checked: S.withMinuta });
+    cb.addEventListener('change', () => {
+      S.withMinuta = cb.checked;
+    });
+    return [
+      h('div', { class: 'h3' }, 'Minuta'),
+      h('div', { class: 'mn' }, txt.length > 1200 ? `${txt.slice(0, 1200)}…` : txt),
+      h(
+        'label',
+        { class: 'chk' },
+        cb,
+        h('span', null, h('b', null, 'Gravar esta minuta no campo Minuta do ato'), ` (${txt.length.toLocaleString('pt-BR')} caracteres${mn.origem ? ` · ${mn.origem}` : ''}). `, h('span', { class: 'muted' }, 'O Cadastro unificado mostra o que já está no campo e só grava depois da revisão; se o campo já tiver um texto (que não seja o modelo), você confirma lá a substituição.'))
+      ),
+    ];
+  }
+
   function renderReview() {
     setBusy('');
     const f = S.ficha;
@@ -1533,6 +1578,7 @@ td{padding:8px;border-bottom:1px solid #f5f5f4;vertical-align:top}
       warn.length ? h('div', { class: 'alert warn' }, h('b', null, 'Avisos:'), h('ul', null, warn.map((t) => h('li', null, t)))) : null,
       pessoas.length ? [h('div', { class: 'h3' }, 'Pessoas'), table(pessoas.map(personRow))] : null,
       outras.length ? [h('div', { class: 'h3' }, 'Imóveis, registros e formulários'), table(outras.map(personRow))] : null,
+      minutaBlock(),
       outras.some((e) => e.kind === 'imovel' && e.book !== 3 && S.res.get(e.key) && S.res.get(e.key).planned.length)
         ? h('div', { class: 'alert info' }, 'Ao incluir uma matrícula no ato, a NoCartório costuma incluir sozinha os proprietários do imóvel. As matrículas são gravadas antes das pessoas, e o resultado mostra quem foi incluído automaticamente.')
         : null,
@@ -1550,7 +1596,7 @@ td{padding:8px;border-bottom:1px solid #f5f5f4;vertical-align:top}
       setBusy('Preparando…');
       try {
         const payload = await buildPayload();
-        if (!payload.profiles.length) throw new UErr('Nenhuma parte da ficha pôde ser localizada ou incluída neste ato.');
+        if (!payload.profiles.length && !payload.minuta) throw new UErr('Nenhuma parte da ficha pôde ser localizada ou incluída neste ato.');
         closeUI();
         await window.NCU.openPrefilled(payload);
       } catch (e) {
