@@ -195,6 +195,19 @@
           </div>
         </article>
 
+        <article class="card" id="nfse">
+          <div class="card-top"><span class="tag">Fiscal</span><span class="ver" data-version="nfse-nocartorio.user.js"></span></div>
+          <h3>Gerar NFS-e</h3>
+          <p>Na tela do protocolo, lê o apresentante e os atos já registrados com selo (emolumentos, ISS, taxa judiciária e fundos) e cria o rascunho da nota no emissor NFS-e do cartório, para conferir e emitir lá.</p>
+          <p class="where"><b>Onde aparece</b> Na tela do protocolo (Serviços › Visualizar), botão azul <span class="ui">Gerar NFS-e</span> no canto inferior direito.</p>
+          <p class="needs">Precisa do emissor NFS-e ligado no servidor do cartório, da sua conta e token no emissor e do certificado HTTPS instalado nesta estação. O passo a passo está em <b>Como usar</b>.</p>
+          <div class="actions">
+            <a class="btn primary" href="scripts/nfse-nocartorio.user.js">Instalar</a>
+            <a class="btn" href="nfse/servidor.crt" download>Certificado HTTPS</a>
+            <button type="button" class="btn" data-guide="guia-nfse">Como usar</button>
+          </div>
+        </article>
+
         <article class="card" id="datas-selos">
           <div class="card-top"><span class="tag">Protocolo</span><span class="ver" data-version="nocartorio-datas-selos.user.js"></span></div>
           <h3>Datas dos selos</h3>
@@ -414,7 +427,7 @@
         </details>
         <details>
           <summary>O que esses scripts acessam?</summary>
-          <p>Todos funcionam só dentro do NoCartório e usam a sessão em que você já está logado. O único que conversa com outro serviço é o do Trello, que fala com o próprio Trello usando a autorização que você der.</p>
+          <p>Todos funcionam só dentro do NoCartório e usam a sessão em que você já está logado. O do Trello conversa com o próprio Trello usando a autorização que você der. O <b>Gerar NFS-e</b> conversa só com o emissor NFS-e do próprio cartório, na rede interna, usando o seu token pessoal, para criar o rascunho; o certificado digital fica só no servidor.</p>
         </details>
       </div>
     </div>
@@ -754,6 +767,127 @@
 
     <h3 class="g-sub">Feriados</h3>
     <p>Sábados, domingos, feriados nacionais e Sexta-feira Santa nunca contam como dia útil. Nas configurações, em <b>Prazos — feriados</b>, você liga ou desliga Carnaval e Corpus Christi e escreve os feriados locais, um por linha: <code>24/06 São João</code> vale todo ano; <code>24/06/2027 Ponto facultativo</code> vale só naquele ano. A configuração do cartório já traz os municipais.</p>
+  </div>
+</dialog>
+
+<dialog class="guide" id="guia-nfse" aria-labelledby="t-nfse">
+  <header class="g-h">
+    <div><p class="g-kicker">Como instalar e usar</p><h2 id="t-nfse">Gerar NFS-e</h2></div>
+    <button type="button" class="g-x" data-close aria-label="Fechar">✕</button>
+  </header>
+  <div class="g-b">
+    <p class="g-lead">O script não emite nota nenhuma. Ele tira do protocolo os dados do apresentante e dos atos já registrados com selo, mostra tudo para conferência e cria um <b>rascunho</b> no emissor NFS-e do cartório. A emissão, com o certificado digital, acontece só no emissor, na máquina servidora.</p>
+
+    <div class="g-flow" aria-label="Resumo do fluxo">
+      <span>Protocolo no NoCartório</span><i>→</i><span>Gerar NFS-e</span><i>→</i><span>Conferir</span><i>→</i><span>Rascunho no emissor</span><i>→</i><span>Emitir no emissor</span>
+    </div>
+
+    <p class="note">Pré-requisito: o <b>emissor NFS-e</b> tem que estar instalado e ligado na máquina servidora do cartório, e você precisa de uma <b>conta nele</b> (quem administra o emissor cadastra em <b>Usuários</b>, com senha provisória). As estações não instalam o emissor nem o certificado A1 dele: só este script, o certificado HTTPS abaixo e o seu token. O endereço do servidor (por exemplo <code>https://192.168.1.111:8765</code>) ou o ícone do emissor na bandeja do servidor — botão direito › <span class="ui">Endereço nas estações</span> — dizem qual endereço usar.</p>
+
+    <h3 class="g-part"><span>Parte A</span> Instale o certificado HTTPS nesta estação</h3>
+    <p>O emissor atende em HTTPS na rede interna com um certificado próprio, que o navegador não conhece. Instalando o arquivo abaixo como autoridade raiz confiável, o aviso de “conexão não privada” some e a sua senha e o seu token passam a trafegar por HTTPS. É uma vez por computador.</p>
+    <ol class="steps">
+      <li>
+        <h3>Baixe o certificado</h3>
+        <p><a class="btn primary" href="nfse/servidor.crt" download>Baixar servidor.crt</a></p>
+        <p class="note">Este arquivo tem só a parte pública do certificado: não tem senha, não tem chave privada e não é o certificado A1 da titular. É feito para ser distribuído às estações do cartório.</p>
+      </li>
+      <li>
+        <h3>Abra o arquivo</h3>
+        <p>Dé dois cliques no <code>servidor.crt</code> baixado. Na janela do certificado, clique em <span class="ui">Instalar certificado…</span>.</p>
+      </li>
+      <li>
+        <h3>Escolha onde instalar</h3>
+        <p>No assistente, escolha <span class="ui">Computador Local</span> e clique em <span class="ui">Avançar</span>. Isso pede autorização de administrador. Se você não tiver essa permissão, escolha <span class="ui">Usuário Atual</span> e avise quem mantém o emissor caso o navegador ainda reclame.</p>
+      </li>
+      <li>
+        <h3>Guarde como raiz confiável</h3>
+        <p>Marque <span class="ui">Colocar todos os certificados no repositório a seguir</span>, clique em <span class="ui">Procurar</span> (ou <span class="ui">Selecionar</span>), escolha <span class="ui">Autoridades de Certificação Raiz Confiáveis</span> e confirme com <span class="ui">OK</span e em <span class="ui">Avançar</span>, <span class="ui">Concluir</span> e, se perguntar, <span class="ui">Sim</span>.</p>
+      </li>
+      <li>
+        <h3>No Firefox <span class="opt">só se usar Firefox</span></h3>
+        <p>O Firefox guarda os certificados dele à parte. Em <span class="ui">Configurações › Privacidade e segurança › Certificados › Ver certificados</span>, aba <span class="ui">Autoridades</span>, clique em <span class="ui">Importar</span>, escolha o <code>servidor.crt</code> e marque para confiar na identificação de sites.</p>
+      </li>
+      <li>
+        <h3>Teste o endereço do emissor</h3>
+        <p>Abra <button type="button" class="copy-inline" data-copy="https://192.168.1.111:8765">https://192.168.1.111:8765</button> no navegador (cole na barra de endereço). Tem que abrir a tela de login do emissor <b>sem</b> aviso de conexão não privada. Se o aviso continuar, feche o navegador por completo, abra de novo e teste outra vez.</p>
+      </li>
+    </ol>
+
+    <details class="acc">
+      <summary>Para a TI: conferir o certificado e distribuir pela GPO</summary>
+      <ul>
+        <li>Titular/emissor: <code>CN=Emissor NFS-e - Agda-Desktop</code>, <code>O=Emissor NFS-e do Cartório</code> (autoassinado), válido de 16/12/2026 a 16/12/2031.</li>
+        <li>Nomes e IPs do certificado: <code>Agda-Desktop</code>, <code>Agda-Desktop.cartoriosja.local</code>, <code>localhost</code>, <code>127.0.0.1</code> e <code>192.168.1.111</code>. Endereço fora dessa lista volta a dar erro de certificado.</li>
+        <li>SHA-256: <code>CBAF56F5B5AE753FA514588BE0738FABBB3BE7F900D1CECED7A5CA655285C809</code></li>
+        <li>Em estações de domínio, dá para distribuir pelo GPO em Configuração do Computador › Políticas › Configurações do Windows › Configurações de Segurança › Políticas de Chave Pública › Autoridades de Certificação Raiz Confiáveis, em vez de instalar estação por estação.</li>
+        <li>Se o emissor gerar um certificado novo no servidor, este arquivo precisa ser trocado pelo novo <code>servidor.crt</code> público (nunca o <code>servidor.key</code>) e as estações precisam instalá-lo de novo. Atualize também a impressão digital acima.</li>
+      </ul>
+    </details>
+
+    <h3 class="g-part"><span>Parte B</span> Instale o script e ligue na sua conta</h3>
+    <ol class="steps">
+      <li>
+        <h3>Instale o script</h3>
+        <p class="g-actions">
+          <a class="btn primary" href="scripts/nfse-nocartorio.user.js">Instalar Gerar NFS-e</a>
+        </p>
+        <p>Confirme em <span class="ui">Instalar</span> no Tampermonkey e recarregue o NoCartório com <kbd>F5</kbd>.</p>
+      </li>
+      <li>
+        <h3>Gere o seu token no emissor</h3>
+        <p>Abra o endereço do emissor da Parte A, entre com a sua conta e vá em <span class="ui">Minha conta › Gerar token</span>. Copie o token inteiro. Gere um token para cada navegador em que for usar o script.</p>
+        <p class="note">O token entra como suas credenciais no emissor: trate como senha, não compartilhe. Desativar a sua conta revoga os tokens.</p>
+      </li>
+      <li>
+        <h3>Configure o emissor no script</h3>
+        <p>No NoCartório, clique no ícone do Tampermonkey e escolha <span class="ui">Configurar emissor NFS-e</span>. Informe o endereço do emissor (por exemplo <code>https://192.168.1.111:8765</code>) e depois cole o seu token. As duas informações ficam guardadas só neste navegador.</p>
+      </li>
+    </ol>
+
+    <h3 class="g-part"><span>Parte C</span> No dia a dia</h3>
+    <ol class="steps">
+      <li>
+        <h3>Abra o protocolo</h3>
+        <p>O botão azul <span class="ui">Gerar NFS-e</span> fica no canto inferior direito, só na tela do protocolo (Serviços › Visualizar). Os atos precisam já estar registrados e com selo.</p>
+      </li>
+      <li>
+        <h3>Clique em Gerar NFS-e e confira</h3>
+        <p>O script lê o apresentante (nome, CPF/CNPJ, e-mail e endereço) e todos os atos registrados com selo, e mostra a tela de conferência:</p>
+        <ul>
+          <li><b>Modalidade:</b> <span class="ui">Presencial (balcão)</span> ou <span class="ui">A distância (online / central / e-Notariado)</span>. O aviso logo abaixo diz se aquela modalidade exige o endereço completo do tomador.</li>
+          <li><b>Tomador (apresentante):</b> todos os campos podem ser corrigidos ali mesmo. Quando a modalidade exige, é preciso CPF/CNPJ, nome e endereço com CEP, logradouro, bairro, cidade e UF; número vazio vira “S/N” no emissor.</li>
+          <li><b>Atos novos:</b> selo, código, emolumentos, ISS, taxa judiciária, fundos e total de cada ato, com os totais no pé da tabela. Dá para editar valores, tirar um item com o <span class="ui">×</span> e acrescentar com <span class="ui">+ item</span>.</li>
+          <li><b>Já faturados:</b> selos que já estão em alguma nota aparecem à parte e não entram nesta.</li>
+          <li><b>Ainda não registrados:</b> atos sem registro/selo ficam listados fora da nota.</li>
+        </ul>
+      </li>
+      <li>
+        <h3>Crie o rascunho e termine no emissor</h3>
+        <p>Clique em <span class="ui">Criar rascunho no emissor</span>. O rascunho abre no emissor, numa aba nova, para você conferir de novo e emitir por lá, conforme a sua permissão no emissor. Nada é emitido nesta etapa.</p>
+      </li>
+    </ol>
+
+    <details class="acc">
+      <summary>Deu erro?</summary>
+      <ul>
+        <li><b>O botão não aparece:</b> ele só existe na tela do protocolo (Serviços › Visualizar). Recarregue com <kbd>F5</kbd> e confira se <span class="ui">Permitir scripts de usuário</span> está ligado no Tampermonkey (<a href="#tampermonkey">passo 1</a>).</li>
+        <li><b>“Não consegui falar com o emissor”:</b> o emissor está desligado no servidor, o endereço está errado (trocou <code>https</code> por <code>http</code>, por exemplo) ou o certificado não foi instalado. Teste abrir o endereço no navegador antes de tentar de novo.</li>
+        <li><b>Aviso de conexão não privada no endereço do emissor:</b> refaça a Parte A; no Firefox, importe na aba <b>Autoridades</b>. Se o endereço for outro IP ou nome que não estava no servidor quando o certificado foi gerado, o navegador reclama mesmo com o certificado certo — avise quem mantém o emissor.</li>
+        <li><b>“Token recusado”:</b> gere um token novo em <b>Minha conta</b>, copie o texto inteiro e cole de novo em <span class="ui">Configurar emissor NFS-e</span>.</li>
+        <li><b>Falta CPF/CNPJ, nome ou endereço do apresentante:</b> complete na própria tela de conferência ou cadastre o documento/endereço da parte no NoCartório e tente de novo. Sem endereço cadastrado, o script avisa na tela.</li>
+        <li><b>“Nenhum ato registrado com selo”:</b> registre os atos antes. Se a mensagem for que todos os selos já foram faturados, o quadro <b>Já faturados</b> mostra em qual nota cada um está.</li>
+        <li><b>Abriu uma página cheia de código ao clicar em Instalar:</b> o Tampermonkey não está instalado ou desligado neste navegador. Volte ao <a href="#tampermonkey">passo 1</a>.</li>
+      </ul>
+    </details>
+
+    <h3 class="g-sub">Bom saber</h3>
+    <ul class="g-list">
+      <li>Selos gerados em momentos diferentes não duplicam: se o protocolo receber atos novos dias depois, clique de novo em <span class="ui">Gerar NFS-e</span>. O emissor ignora os selos já faturados e junta os novos ao rascunho aberto daquele protocolo, ou cria um rascunho só com os novos.</li>
+      <li>O endereço do apresentante vem do endereço vinculado à parte no ato; se não houver, o script busca a declaração de endereço mais recente do cadastro da pessoa. O que faltar pode ser completado na tela de conferência.</li>
+      <li>Token e endereço do emissor ficam só neste navegador. Em outro computador ou navegador, repita a Parte B (e a Parte A, se o certificado ainda não estiver instalado no Windows).</li>
+      <li>Se o emissor estiver desligado, o NoCartório continua trabalhando normalmente: só a criação do rascunho falha.</li>
+    </ul>
   </div>
 </dialog>
 

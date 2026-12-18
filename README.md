@@ -19,6 +19,7 @@ Endereço previsto: <https://leosan14.github.io/userscript-cartorio/>
 | `config/trello.json` | Configuração do cartório para o script do Trello (chave de API, feriados, quadros ocultos). **Sem token.** |
 | `programas/certidao-dominial/` | `CertidaoDominial.exe` e o `config.json` original (textos padrão, que também vão embutidos no `.exe`). |
 | `programas/assistente-cnib/` | `AssistenteCNIB.exe` (uso diário) e `AssistenteCNIB-Admin.exe` (TI: credenciais e comandos). |
+| `nfse/servidor.crt` | Certificado HTTPS **público** do emissor NFS-e (só a parte pública, sem chave privada): instalar nas estações como Autoridade de Certificação Raiz Confiável para o endereço `https://…:8765` do emissor abrir sem aviso. Nunca publique o `servidor.key` correspondente. |
 
 ## Colocar o site no ar (uma vez)
 
@@ -72,6 +73,22 @@ Cabeçalho esperado em cada script:
    o botão **Como usar** para ele em `data-guide`.
 
 Um endereço como `…/userscript-cartorio/#guia-trello` abre o guia direto, para mandar a um colega.
+
+## Atualizar o Gerar NFS-e e o seu certificado
+
+O script `scripts/nfse-nocartorio.user.js` vem do projeto do emissor NFS-e
+(`userscript/nfse-nocartorio.user.js` de lá), com o mesmo `@name`, `@namespace` e
+`@version`. A cópia publicada aqui acrescenta só as três linhas de cabeçalho
+(`@homepageURL`, `@updateURL`, `@downloadURL`): ao trazer uma versão nova de lá,
+reacrescente essas três linhas e aumente o `@version` nas duas cópias.
+
+O `nfse/servidor.crt` é o certificado HTTPS público que o emissor gera em
+`dados/https/servidor.crt` na primeira execução com `https = true`. Ele não tem
+relação com o certificado A1 da titular. Se o servidor gerar um par novo
+(certificado novo), substitua este arquivo pelo novo `.crt` público — **nunca**
+publique o `servidor.key` —, atualize a impressão digital (SHA-256) e os
+nomes/IPs no guia do script em `index.html`, e avise que as estações precisam
+instalar o novo certificado (Parte A do guia).
 
 ## Publicar uma versão nova de um programa
 
